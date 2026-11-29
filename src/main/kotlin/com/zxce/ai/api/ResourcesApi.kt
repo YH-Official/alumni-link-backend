@@ -14,7 +14,6 @@ import java.io.File
 
 /**
  * ResourcesApi
- * @author 洛洛希雅Lolosia
  * @since 2024-11-09 16:33
  */
 object ResourcesApi {

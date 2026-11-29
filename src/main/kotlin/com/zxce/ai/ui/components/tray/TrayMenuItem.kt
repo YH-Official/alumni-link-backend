@@ -18,7 +18,6 @@ import com.zxce.ai.ui.store.systemUiState
 
 /**
  * TrayMenuItem
- * @author 洛洛希雅Lolosia
  * @since 2024-10-27 18:37
  */
 

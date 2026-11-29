@@ -15,15 +15,14 @@ import com.zxce.ai.ui.store.systemUiState
 
 /**
  * 侧边栏菜单控件
- * @author 洛洛希雅Lolosia
  * @since 2024-10-20 21:02
  */
 
 @Preview
 @Composable
-fun SideBarMenu(modifier: Modifier = Modifier) {
+fun SideBarMenu() {
     Column(
-        modifier = modifier.fillMaxSize().padding(bottom = 10.dp), // 填充父容器
+        modifier = Modifier.fillMaxSize().padding(bottom = 10.dp), // 填充父容器
         verticalArrangement = Arrangement.Bottom,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

@@ -5,7 +5,6 @@ import kotlin.properties.ReadOnlyProperty
 /**
  * 可监听属性接口
  *
- * @author 洛洛希雅Lolosia
  * @since 2024-08-27 10:40
  */
 interface Property<T> : ReadOnlyProperty<Any?, T> {

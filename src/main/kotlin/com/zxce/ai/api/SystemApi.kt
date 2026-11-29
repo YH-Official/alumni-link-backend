@@ -8,7 +8,6 @@ import java.util.*
 
 /**
  * SystemApi
- * @author 洛洛希雅Lolosia
  * @since 2024-10-27 15:03
  */
 object SystemApi {

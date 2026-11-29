@@ -6,7 +6,6 @@ import org.gradle.api.tasks.Optional
 
 /**
  * Docker 镜像配置扩展
- * @author 洛洛希雅Lolosia
  * @since 2026-05-15
  */
 open class DockerExtension {

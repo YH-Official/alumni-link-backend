@@ -6,7 +6,6 @@ import kotlin.reflect.KProperty
 /**
  * 可修改的可监听的属性
  *
- * @author 洛洛希雅Lolosia
  * @since 2024-08-27 15:25
  */
 interface MutableProperty<T> : Property<T>, ReadWriteProperty<Any?, T> {

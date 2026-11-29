@@ -17,7 +17,6 @@ import kotlin.io.path.Path
 
 /**
  * 图像加载工具
- * @author 洛洛希雅Lolosia
  * @since 2024-08-21 23:07
  */
 object ImageLoader {

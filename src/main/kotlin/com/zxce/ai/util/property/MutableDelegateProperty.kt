@@ -5,7 +5,6 @@ import kotlin.reflect.KProperty
 
 /**
  * 委托的可监听属性
- * @author 洛洛希雅Lolosia
  * @since 2024-08-28 23:49
  */
 open class MutableDelegateProperty<T> : DelegateProperty<T>, MutableProperty<T> {

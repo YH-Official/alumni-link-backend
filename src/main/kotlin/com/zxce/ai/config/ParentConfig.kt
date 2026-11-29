@@ -6,7 +6,6 @@ import org.yaml.snakeyaml.nodes.MappingNode
 
 /**
  * 父级服务设置
- * @author 洛洛希雅Lolosia
  * @since 2024-10-27 15:11
  */
 class ParentConfig(parent: NodeChainConfig, node: MappingNode) : NodeChainConfig(parent, node) {

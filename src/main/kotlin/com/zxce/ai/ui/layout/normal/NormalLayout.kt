@@ -10,7 +10,6 @@ import com.zxce.ai.ui.layout.normal.sidebar.SideBar
 
 /**
  * 标准布局
- * @author 洛洛希雅Lolosia
  * @since 2024-10-20 20:50
  */
 

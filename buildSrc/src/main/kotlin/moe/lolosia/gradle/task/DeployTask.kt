@@ -22,7 +22,6 @@ import java.util.zip.ZipFile
 
 /**
  * 部署任务
- * @author 洛洛希雅Lolosia
  * @since 2026-05-14 11:37:42
  */
 open class DeployTask : DefaultTask() {

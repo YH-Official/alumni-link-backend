@@ -11,7 +11,6 @@ import kotlin.reflect.jvm.isAccessible
 /**
  * 可监听属性
  *
- * @author 洛洛希雅Lolosia
  * @since 2024-08-27 14:48
  */
 

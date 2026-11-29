@@ -10,7 +10,6 @@ import com.zxce.ai.ui.store.systemUiState
 
 /**
  * FullscreenView
- * @author 洛洛希雅Lolosia
  * @since 2024-10-20 20:53
  */
 

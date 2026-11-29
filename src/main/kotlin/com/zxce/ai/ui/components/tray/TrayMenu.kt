@@ -14,7 +14,6 @@ import androidx.compose.ui.unit.dp
 
 /**
  * TrayMenu
- * @author 洛洛希雅Lolosia
  * @since 2024-10-27 18:15
  */
 

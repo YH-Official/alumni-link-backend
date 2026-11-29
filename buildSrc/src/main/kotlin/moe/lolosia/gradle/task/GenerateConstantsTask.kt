@@ -10,7 +10,6 @@ import java.util.Locale
 
 /**
  * 生成常量任务
- * @author 洛洛希雅Lolosia
  * @since 2026-05-14 13:53:26
  */
 open class GenerateConstantsTask : DefaultTask() {

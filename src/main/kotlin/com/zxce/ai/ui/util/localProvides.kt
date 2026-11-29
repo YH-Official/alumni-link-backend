@@ -6,7 +6,6 @@ import androidx.compose.ui.window.WindowState
 
 /**
  * 未分类的 Provides
- * @author 洛洛希雅Lolosia
  * @since 2024-10-20 21:22
  */
 

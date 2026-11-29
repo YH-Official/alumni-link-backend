@@ -6,7 +6,6 @@ import kotlin.reflect.jvm.isAccessible
 /**
  * 触发式可监听属性
  *
- * @author 洛洛希雅Lolosia
  * @since 2024-08-28 16:24
  */
 class TriggerProperty<T>(private val getter: () -> T) : AbstractTriggerProperty<T>() {

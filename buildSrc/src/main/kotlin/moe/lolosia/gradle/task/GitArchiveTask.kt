@@ -15,7 +15,6 @@ import javax.inject.Inject
 
 /**
  * Git压缩文档生成任务
- * @author 洛洛希雅Lolosia
  * @since 2026-05-15 14:18:36
  */
 abstract class GitArchiveTask : DefaultTask() {

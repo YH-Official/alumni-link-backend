@@ -14,7 +14,6 @@ import javax.inject.Inject
 
 /**
  * Vite 构建任务
- * @author 洛洛希雅Lolosia
  * @since 2026-05-14 11:46:01
  */
 abstract class ViteJarTask : Jar() {

@@ -7,7 +7,6 @@ import kotlin.reflect.KProperty0
  *
  * @param dependencies 计算属性所需依赖
  * @param block 用于计算结果的回调
- * @author 洛洛希雅Lolosia
  * @since 2024-08-28 17:27
  */
 class ComputedProperty<T>(

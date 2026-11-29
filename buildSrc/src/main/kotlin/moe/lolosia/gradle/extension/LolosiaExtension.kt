@@ -6,7 +6,6 @@ import org.gradle.api.tasks.Optional
 
 /**
  * Lolosia 插件扩展
- * @author 洛洛希雅Lolosia
  * @since 2026-05-14 11:37:41
  */
 open class LolosiaExtension {

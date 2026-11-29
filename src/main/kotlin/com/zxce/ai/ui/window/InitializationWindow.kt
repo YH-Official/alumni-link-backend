@@ -35,7 +35,6 @@ import kotlin.io.path.Path
 
 /**
  * Initialization
- * @author 洛洛希雅Lolosia
  * @since 2024-10-27 15:49
  */
 

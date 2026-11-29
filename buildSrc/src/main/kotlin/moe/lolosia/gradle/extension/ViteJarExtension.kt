@@ -7,7 +7,6 @@ import java.io.Serializable
 
 /**
  * Lolosia Spring Boot 构建与部署插件
- * @author 洛洛希雅Lolosia
  * @since 2026-05-14 11:37:19
  */
 open class ViteJarExtension {

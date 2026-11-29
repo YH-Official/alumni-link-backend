@@ -18,7 +18,6 @@ import java.awt.GraphicsEnvironment
 
 /**
  * 校友录后端应用主入口点
- * @author 洛洛希雅Lolosia
  * @since 2024-08-19 11:03
  */
 object AlumniLink {

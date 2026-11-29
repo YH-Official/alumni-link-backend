@@ -7,7 +7,6 @@ import java.util.*
 /**
  * 抽象可观察属性
  *
- * @author 洛洛希雅Lolosia
  * @since 2024-08-28 16:25
  */
 abstract class AbstractProperty<T> : Property<T> {

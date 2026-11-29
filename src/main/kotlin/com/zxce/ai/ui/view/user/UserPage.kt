@@ -38,7 +38,6 @@ import org.springframework.beans.factory.getBean
  * 桌面端没有登录流程，这里借用库中已有的管理员账户身份构造上下文，
  * 只为通过服务层的管理范围校验，数据权限与网页端一致。
  *
- * @author 洛洛希雅Lolosia
  * @since 2026-11-12
  */
 

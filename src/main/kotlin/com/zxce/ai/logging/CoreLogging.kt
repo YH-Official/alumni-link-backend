@@ -6,7 +6,6 @@ import java.util.*
 /**
  * 日志输出流
  *
- * @author 洛洛希雅Lolosia
  * @since 2023-12-25 11:42
  */
 object CoreLogging {

@@ -11,7 +11,6 @@ import androidx.compose.ui.text.input.KeyboardType
 
 /**
  * NumberTextField
- * @author 洛洛希雅Lolosia
  * @since 2024-10-29 19:31
  */
 

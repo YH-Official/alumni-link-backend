@@ -6,7 +6,6 @@ import org.gradle.api.tasks.Optional
 
 /**
  * 部署配置扩展
- * @author 洛洛希雅Lolosia
  * @since 2026-05-14 11:37:37
  */
 open class DeployExtension {

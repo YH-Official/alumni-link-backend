@@ -5,7 +5,6 @@ import kotlin.reflect.KProperty
 /**
  * 触发式可监听属性基类
  *
- * @author 洛洛希雅Lolosia
  * @since 2024-08-28 17:31
  */
 abstract class AbstractTriggerProperty<T> : AbstractProperty<T>() {
