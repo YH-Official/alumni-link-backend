@@ -19,7 +19,6 @@ package com.zxce.ai.util.event
 /**
  *  带有信息的可取消接口
  *
- * @author 一七年夏
  * @since 2022-03-17 11:01
  */
 interface IMassageCancelable : ICancelable {

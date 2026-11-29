@@ -24,7 +24,6 @@ import kotlin.reflect.full.isSupertypeOf
 /**
  *  代理Config根
  *
- * @author 一七年夏
  * @since 2022-06-23 20:04
  */
 abstract class ChainConfigRoot : ChainConfig(null) {

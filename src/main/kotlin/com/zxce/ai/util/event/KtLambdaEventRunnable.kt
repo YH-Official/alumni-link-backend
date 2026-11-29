@@ -19,7 +19,6 @@ package com.zxce.ai.util.event
 /**
  *  IEventHandle扩展
  *
- * @author 一七年夏
  * @since 2022-04-16 19:31
  */
 

@@ -21,7 +21,6 @@ import com.zxce.ai.util.packageLogger
 /**
  * 事件控制器
  *
- * @author 一七年夏
  * @since 2021-09-19 13:15
  */
 open class EventHandle<E : IEvent> : PublisableEventHandle<E> {

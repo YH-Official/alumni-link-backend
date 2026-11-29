@@ -19,7 +19,6 @@ package com.zxce.ai.util.event
 /**
  * 事件处理器接口
  *
- * @author 一七年夏
  * @since 2021-09-19 12:59
  */
 interface IEventHandle<E : IEvent> {

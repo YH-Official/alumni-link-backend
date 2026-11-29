@@ -21,7 +21,6 @@ import org.springframework.context.ApplicationEvent
 /**
  * 事件类型接口，重定向为了 ApplicationEvent
  *
- * @author 一七年夏
  * @since 2021-09-19 12:53
  */
 typealias IEvent = ApplicationEvent

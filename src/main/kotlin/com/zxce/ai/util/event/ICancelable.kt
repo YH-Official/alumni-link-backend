@@ -19,7 +19,6 @@ package com.zxce.ai.util.event
 /**
  * 可取消事件接口
  *
- * @author 一七年夏
  * @since 2021-09-19 12:55
  */
 interface ICancelable {

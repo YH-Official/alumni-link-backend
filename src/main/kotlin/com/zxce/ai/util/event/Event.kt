@@ -22,7 +22,6 @@ import java.util.*
 /**
  * 事件基类
  *
- * @author 一七年夏
  * @since 2021-09-19 13:10
  */
 open class Event(source: Any) : ApplicationEvent(source) {

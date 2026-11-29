@@ -27,7 +27,6 @@ import kotlin.reflect.full.*
 /**
  *  代理Config
  *
- * @author 一七年夏
  * @since 2022-06-23 20:00
  */
 open class ChainConfig(val parent: ChainConfig?) {

@@ -19,7 +19,6 @@ package com.zxce.ai.util.event
 /**
  *  可发布事件的EventHandle
  *
- * @author 一七年夏
  * @since 2022-04-16 19:35
  */
 interface PublisableEventHandle<E : IEvent> : IEventHandle<E> {

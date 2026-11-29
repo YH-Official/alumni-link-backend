@@ -19,7 +19,6 @@ package com.zxce.ai.util.event
 /**
  * 事件执行Runnable
  *
- * @author 一七年夏
  * @since 2021-09-19 12:54
  */
 fun interface IEventRunnable<T : IEvent> {
