@@ -229,7 +229,7 @@ cmd_deps() {
     install_docker
     configure_registry_mirror
     install_jdk
-    DEBIAN_FRONTEND=noninteractive apt-get install -y git curl jq uuid-runtime
+    DEBIAN_FRONTEND=noninteractive apt update && apt install jq uuid-runtime -y
     log "依赖就绪"
     docker --version
     docker compose version
