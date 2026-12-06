@@ -220,6 +220,12 @@ files_count() {
     compose exec -T app sh -c 'find /app/work/files -type f 2>/dev/null | wc -l' 2>/dev/null | tr -d '\r '
 }
 
+# 图片包里有多少个文件（条目里不以 / 结尾的）
+tarball_file_count() {
+    [ -f "$FILES_TGZ" ] || { echo 0; return 0; }
+    tar -tzf "$FILES_TGZ" 2>/dev/null | grep -v '/$' | wc -l | tr -d ' \r' || echo 0
+}
+
 print_counts() {
     db_sql -N -e "
       SELECT 'sys_user', COUNT(*) FROM \`alumin-link\`.sys_user UNION ALL
@@ -278,6 +284,7 @@ cmd_build() {
     docker build -t "$APP_IMAGE" .
     docker image inspect "$APP_IMAGE" >/dev/null
     echo "  镜像就绪: $(docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep "^$APP_IMAGE " || true)"
+    echo "  [下一步] bash $0 db   然后   bash $0 up（up 会自动导入上传图片）"
 }
 
 cmd_db() {
@@ -307,6 +314,7 @@ cmd_db() {
     log "表数量与关键表行数"
     echo "  表数量: $(table_count)"
     print_counts
+    files_hint
 }
 
 # 把 work-files.tar.gz 解进 app 容器的 /app/work/files。
@@ -334,7 +342,15 @@ ensure_files() {
     docker cp "$FILES_TGZ" "$cid:/tmp/work-files.tar.gz"
     compose exec -T -u root app sh -c \
         "tar -xzf /tmp/work-files.tar.gz -C /app/work && chown -R ${APP_UID}:${APP_UID} /app/work/files && rm -f /tmp/work-files.tar.gz"
-    echo "  上传文件: 导入 $(files_count) 个"
+
+    # 导完对数：包里有几个，容器里就该有几个，对不上说明解包/权限有问题
+    local want got
+    want=$(tarball_file_count)
+    got=$(files_count || echo 0)
+    echo "  上传文件: 容器内 $got 个 / 包内 $want 个"
+    if [ "${got:-0}" -ne "${want:-0}" ]; then
+        warn "数量不一致，检查：compose exec app ls -ln /app/work/files"
+    fi
 }
 
 cmd_files() {
@@ -342,6 +358,22 @@ cmd_files() {
     compose up -d >/dev/null 2>&1 || true
     wait_health app
     ensure_files "${1:-}"
+}
+
+# 一行状态：告诉用户图片到底导没导、下一步该跑什么。
+files_hint() {
+    if [ ! -f "$FILES_TGZ" ]; then
+        warn "缺少 $FILES_TGZ，上传图片没法自动导入（先 git pull 或把包放仓库根目录）"
+        return 0
+    fi
+    local n
+    n=$(files_count 2>/dev/null || echo 0)
+    if [ "${n:-0}" -gt 0 ]; then
+        echo "  上传文件: 已有 $n 个"
+    else
+        echo "  [提示] 上传图片还没导入。下一步：bash $0 files"
+        echo "         （或直接 bash $0 up，启动应用时会自动导入）"
+    fi
 }
 
 cmd_up() {
