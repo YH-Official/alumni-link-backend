@@ -30,7 +30,7 @@ JDK_TUNA="https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk"
 # ★★★ 在这里填 API Key ★★★
 # dashboard.instabox.sh → API keys 生成，要给 machines:read + machines:write。
 # 环境变量 INSTABOX_API_KEY 优先于这里。
-INSTABOX_API_KEY="${INSTABOX_API_KEY:-ibk_在这里换成你自己的_API_Key}"
+INSTABOX_API_KEY="${INSTABOX_API_KEY:-ibk_g5se7fntki44nngy6qj6r57m6vdyvuikb34oabcqsls6xc4xooiq}"
 INSTABOX_API_URL="${INSTABOX_API_URL:-https://api.instabox.sh}"
 # 发布成 public（谁拿到链接都能开）还是 private（只给拿到带 token 链接的人）
 PUBLIC_ACCESS="${PUBLIC_ACCESS:-public}"
