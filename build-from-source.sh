@@ -8,9 +8,12 @@
 #   sudo bash build-from-source.sh deps     # 装 Docker + JDK 21 + git（需要 root）
 #   bash build-from-source.sh build         # 构建 jar 和镜像
 #   bash build-from-source.sh db            # 建库 + 导入 alumni-dump.sql
-#   bash build-from-source.sh up            # 启动应用
+#   bash build-from-source.sh up            # 启动应用 + 导入 work-files.tar.gz
+#   bash build-from-source.sh files         # 只导入上传文件（图片）
 #   bash build-from-source.sh verify        # 验收
 #   bash build-from-source.sh public-url    # 给 7031 分配一个 https 网址
+#
+# 只想发个公网链接、不跑构建：bash instabox-public-url.sh --port 7031
 #
 # 前提：在仓库根目录执行（docker-compose.yml、gradlew、alumni-dump.sql 都在这）。
 # 离线/无网环境不要用这个脚本，用 debian-deploy.sh + 镜像 tar.gz。
@@ -22,6 +25,8 @@ cd "$HERE"
 
 APP_IMAGE="${ALUMNI_IMAGE:-alumni-link:1.0.0}"
 DUMP="$HERE/alumni-dump.sql"
+FILES_TGZ="$HERE/work-files.tar.gz"
+APP_UID=10001            # 镜像里 app 用户的 uid，见 Dockerfile
 DOCKER_MIRROR="${DOCKER_APT_MIRROR:-https://mirrors.aliyun.com/docker-ce}"
 JDK_TARBALL_VERSION="${JDK_TARBALL_VERSION:-21.0.13.1_2}"
 JDK_TUNA="https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk"
@@ -210,6 +215,11 @@ table_count() {
                   WHERE table_schema='alumin-link' AND table_type='BASE TABLE';" 2>/dev/null | tr -d '\r '
 }
 
+# 容器里 /app/work/files 下已有多少个上传文件（不数目录）
+files_count() {
+    compose exec -T app sh -c 'find /app/work/files -type f 2>/dev/null | wc -l' 2>/dev/null | tr -d '\r '
+}
+
 print_counts() {
     db_sql -N -e "
       SELECT 'sys_user', COUNT(*) FROM \`alumin-link\`.sys_user UNION ALL
@@ -229,7 +239,21 @@ cmd_deps() {
     install_docker
     configure_registry_mirror
     install_jdk
-    DEBIAN_FRONTEND=noninteractive apt update && apt install jq uuid-runtime -y
+    log "装 git / curl / jq（public-url 要用）"
+    # docker 已预装时 install_docker 会提前返回，这里补一次索引刷新；失败也继续
+    apt-get update -y >/dev/null 2>&1 || warn "apt-get update 失败，用现有索引继续"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y git curl jq \
+        || die "装 git/curl/jq 失败，检查 apt 源"
+    # uuidgen 只用来生成请求 id：有的源里没有 uuid-runtime（Debian 13 上就常见），
+    # 装不上不算错，发布链接时会用 /proc/sys/kernel/random/uuid 兜底。
+    if ! command -v uuidgen >/dev/null 2>&1; then
+        if detect_pkg_manager; then
+            install_tool uuidgen \
+                || warn "uuidgen 装不上（源里没有 uuid-runtime），发布链接时用 /proc/sys/kernel/random/uuid 兜底"
+        else
+            warn "没有包管理器，uuidgen 用 /proc/sys/kernel/random/uuid 兜底"
+        fi
+    fi
     log "依赖就绪"
     docker --version
     docker compose version
@@ -257,6 +281,7 @@ cmd_build() {
 }
 
 cmd_db() {
+    local force="${1:-}"
     load_env
     docker image inspect "$APP_IMAGE" >/dev/null 2>&1 \
         || die "镜像 $APP_IMAGE 不存在，先跑：bash $0 build"
@@ -267,10 +292,14 @@ cmd_db() {
 
     local n
     n=$(table_count || echo 0)
-    if [ "${n:-0}" -gt 0 ]; then
-        log "库里已有 $n 张表，跳过导入"
+    if [ "${n:-0}" -gt 0 ] && [ "$force" != "--force" ]; then
+        log "库里已有 $n 张表，跳过导入（要用最新导出覆盖：bash $0 db --force）"
     else
         [ -f "$DUMP" ] || die "缺少 $DUMP"
+        if [ "${n:-0}" -gt 0 ]; then
+            warn "--force：先删库再导入，库里现有数据会被覆盖"
+            db_sql -e 'DROP DATABASE IF EXISTS `alumin-link`;'
+        fi
         log "导入 $DUMP"
         db_sql --default-character-set=utf8mb4 < "$DUMP"
     fi
@@ -280,6 +309,41 @@ cmd_db() {
     print_counts
 }
 
+# 把 work-files.tar.gz 解进 app 容器的 /app/work/files。
+# 容器里的应用用 uid 10001 跑（见 Dockerfile），docker cp 进去默认属主是 root，
+# 不 chown 的话应用读不了自己的图片，所以解包后统一改属主。
+ensure_files() {
+    local force="${1:-}"
+    if [ ! -f "$FILES_TGZ" ]; then
+        warn "没有 $FILES_TGZ，跳过上传文件导入"
+        return 0
+    fi
+
+    local cid
+    cid=$(compose ps -q app 2>/dev/null | head -1 || true)
+    [ -n "$cid" ] || die "app 容器没起来，先跑：bash $0 up"
+
+    local n
+    n=$(files_count || echo 0)
+    if [ "${n:-0}" -gt 0 ] && [ "$force" != "--force" ]; then
+        echo "  上传文件: 已有 $n 个，跳过（要覆盖：bash $0 files --force）"
+        return 0
+    fi
+
+    log "导入上传文件 $FILES_TGZ（$(du -h "$FILES_TGZ" | cut -f1)）"
+    docker cp "$FILES_TGZ" "$cid:/tmp/work-files.tar.gz"
+    compose exec -T -u root app sh -c \
+        "tar -xzf /tmp/work-files.tar.gz -C /app/work && chown -R ${APP_UID}:${APP_UID} /app/work/files && rm -f /tmp/work-files.tar.gz"
+    echo "  上传文件: 导入 $(files_count) 个"
+}
+
+cmd_files() {
+    load_env
+    compose up -d >/dev/null 2>&1 || true
+    wait_health app
+    ensure_files "${1:-}"
+}
+
 cmd_up() {
     load_env
     log "启动应用（端口 $APP_PORT）"
@@ -287,6 +351,7 @@ cmd_up() {
     wait_health db
     wait_health app
     compose ps
+    ensure_files "${1:-}"
 }
 
 cmd_verify() {
@@ -304,6 +369,7 @@ cmd_verify() {
 
     log "数据"
     echo "  表数量: $(table_count)"
+    echo "  上传文件: $(files_count || echo 0) 个"
     print_counts
 }
 
@@ -312,45 +378,106 @@ cmd_verify() {
 #   https://instabox.sh/docs/api-reference/give-one-http-port-of-a-sandbox-an-https-url-public-or-private
 # 把机器上的一个 HTTP 端口发布成 https://<端口>-<机器>.<域名>，并自动认出当前 machine id。
 
-port_pkg_name() {                   # 命令名 → 各发行版的包名
-    local tool="$1" pm="$2"
-    case "$tool:$pm" in
-        uuidgen:apt-get)                                       echo uuid-runtime ;;
-        uuidgen:dnf|uuidgen:yum|uuidgen:zypper|uuidgen:pacman)  echo util-linux ;;
-        uuidgen:apk)                                           echo util-linux-misc ;;
-        *)                                                     echo "$tool" ;;
+# curl、jq 是硬依赖；uuidgen 装不上不算错（UUID 有别的办法生成），
+# 有的发行版/镜像源里根本没有 uuid-runtime —— Debian 13 (trixie) 上就常见。
+PM=""
+SUDO=""
+
+detect_pkg_manager() {
+    [ -n "$PM" ] && return 0
+    local candidate
+    for candidate in apt-get dnf yum apk zypper pacman; do
+        if command -v "$candidate" >/dev/null 2>&1; then PM="$candidate"; break; fi
+    done
+    [ -n "$PM" ] || return 1
+    if [ "$(id -u)" -ne 0 ]; then
+        command -v sudo >/dev/null 2>&1 || return 1
+        SUDO="sudo"
+    fi
+    return 0
+}
+
+package_candidates() {              # 一个命令对应的候选包名（空格分隔，按顺序试）
+    case "$1:$2" in
+        uuidgen:apt-get) echo "uuid-runtime util-linux" ;;
+        uuidgen:apk)     echo "util-linux-misc util-linux" ;;
+        uuidgen:*)       echo "util-linux" ;;
+        *)               echo "$1" ;;
     esac
 }
 
-ensure_port_deps() {                # 缺 curl / jq / uuidgen 就自己装
-    local tool pm="" sudo="" candidate
-    local -a missing=() pkgs=()
+refresh_index() {                   # 刷索引，失败也不致命（离线/源坏也能继续）
+    case "$PM" in
+        apt-get) $SUDO apt-get update -y >/dev/null 2>&1 || true ;;
+        apk)     $SUDO apk update >/dev/null 2>&1 || true ;;
+        pacman)  $SUDO pacman -Sy >/dev/null 2>&1 || true ;;
+        *)       : ;;
+    esac
+}
+
+install_package() {                 # install_package <包名> → 0/1
+    case "$PM" in
+        apt-get) DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y "$1" >/dev/null 2>&1 ;;
+        apk)     $SUDO apk add --no-cache "$1" >/dev/null 2>&1 ;;
+        pacman)  $SUDO pacman -S --noconfirm --needed "$1" >/dev/null 2>&1 ;;
+        *)       $SUDO "$PM" install -y "$1" >/dev/null 2>&1 ;;
+    esac
+}
+
+install_tool() {                    # install_tool <命令> → 0/1，逐个候选包试
+    local tool="$1" pkg
+    for pkg in $(package_candidates "$tool" "$PM"); do
+        if install_package "$pkg" && command -v "$tool" >/dev/null 2>&1; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+ensure_port_deps() {                # 缺 curl / jq / uuidgen 就自己装，uuidgen 可选
+    local tool
+    local -a missing=()
     for tool in curl jq uuidgen; do
         command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
     done
     [ "${#missing[@]}" -eq 0 ] && return 0
 
-    for candidate in apt-get dnf yum apk zypper pacman; do
-        if command -v "$candidate" >/dev/null 2>&1; then pm="$candidate"; break; fi
-    done
-    [ -n "$pm" ] || die "缺 ${missing[*]}，又没有认识的包管理器，请手动装"
-    if [ "$(id -u)" -ne 0 ]; then
-        command -v sudo >/dev/null 2>&1 || die "缺 ${missing[*]}，且当前不是 root、也没有 sudo"
-        sudo=sudo
+    if detect_pkg_manager; then
+        log "安装依赖：${missing[*]}"
+        refresh_index
+        for tool in "${missing[@]}"; do
+            install_tool "$tool" || {
+                if [ "$tool" = uuidgen ]; then
+                    warn "uuidgen 装不上（这个源里没有 uuid-runtime），改用 /proc/sys/kernel/random/uuid"
+                fi
+            }
+        done
+    else
+        warn "没有可用的包管理器，不自动装依赖"
     fi
-    for tool in "${missing[@]}"; do pkgs+=("$(port_pkg_name "$tool" "$pm")"); done
 
-    log "安装依赖：${pkgs[*]}"
-    case "$pm" in
-        apt-get) $sudo apt-get update -y >/dev/null
-                 DEBIAN_FRONTEND=noninteractive $sudo apt-get install -y "${pkgs[@]}" >/dev/null ;;
-        apk)     $sudo apk add --no-cache "${pkgs[@]}" >/dev/null ;;
-        pacman)  $sudo pacman -Sy --noconfirm --needed "${pkgs[@]}" >/dev/null ;;
-        *)       $sudo "$pm" install -y "${pkgs[@]}" >/dev/null ;;
-    esac
-    for tool in "${missing[@]}"; do
-        command -v "$tool" >/dev/null 2>&1 || die "装完还是找不到 $tool，请手动装一下"
+    for tool in curl jq; do
+        command -v "$tool" >/dev/null 2>&1 \
+            || die "缺 $tool，自动安装也没成功；请手动装（Debian: apt-get install -y $tool）"
     done
+    command -v uuidgen >/dev/null 2>&1 || warn "没有 uuidgen，请求 id 用 /proc/sys/kernel/random/uuid 生成"
+}
+
+# 生成一个 UUID：有 uuidgen 就用，没有就从内核随机数里拼
+gen_uuid() {
+    if command -v uuidgen >/dev/null 2>&1; then
+        uuidgen && return 0
+    fi
+    if [ -r /proc/sys/kernel/random/uuid ]; then
+        cat /proc/sys/kernel/random/uuid
+        return 0
+    fi
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -hex 16
+        return 0
+    fi
+    printf '%04x%04x-%04x-%04x-%04x-%04x%04x%04x' \
+        "$RANDOM" "$RANDOM" "$RANDOM" "$RANDOM" "$RANDOM" "$RANDOM" "$RANDOM"
 }
 
 require_instabox_key() {
@@ -564,7 +691,7 @@ cmd_public_url() {                  # 参数见 public_url_usage
 
     require_instabox_key
     ensure_port_deps
-    IBX_IDEMPOTENCY="$(uuidgen 2>/dev/null || true)"
+    IBX_IDEMPOTENCY="$(gen_uuid || true)"
     body="$(mktemp)"
     IBX_BODY="$body"
 
@@ -614,7 +741,10 @@ cmd_help() {
   deps     装 Docker + compose 插件 + 镜像加速 + JDK 21 + git（需要 root）
   build    ./gradlew bootJar 并构建 docker 镜像
   db       启动数据库、导入 alumni-dump.sql、打印行数
-  up       启动应用并等待健康
+           已建过库时跳过；要换成最新导出：db --force（先删库）
+  files    把 work-files.tar.gz 解进容器 /app/work/files 并改属主
+           已有文件时跳过；要覆盖：files --force
+  up       启动应用并等待健康，顺带导入上传文件
   verify   验收：容器 / 数据库连接 / HTTP / 数据
   all      deps + build + db + up + verify，最后发布公网 HTTPS 网址
 
@@ -633,8 +763,9 @@ EOF
 case "${1:-help}" in
     deps)   cmd_deps ;;
     build)  cmd_build ;;
-    db)     cmd_db ;;
-    up)     cmd_up ;;
+    db)     cmd_db "${2:-}" ;;
+    files)  cmd_files "${2:-}" ;;
+    up)     cmd_up "${2:-}" ;;
     verify) cmd_verify ;;
     public-url)
         shift || true

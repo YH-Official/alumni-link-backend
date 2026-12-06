@@ -19,6 +19,10 @@ work/files/
 # 数据库备份含用户内容，不进版本库
 work/backup/
 
+# ── 本地配置 ──
+# build-from-source.sh 首次运行会生成 .env（里面是随机数据库密码），不要入库
+.env
+
 # ── IDE / 系统 ──
 .idea/
 *.iml
