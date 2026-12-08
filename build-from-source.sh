@@ -410,7 +410,11 @@ cmd_deps() {
     log "依赖就绪"
     docker --version
     docker compose version
-    javac -version
+    if command -v javac >/dev/null 2>&1; then
+        javac -version 2>&1
+    else
+        echo "javac: 未安装（用预编译 jar 不需要；要从源码编再加：sudo bash $0 deps）"
+    fi
     warn "普通用户想免 sudo 用 docker：sudo usermod -aG docker \$USER 然后重新登录"
 }
 
