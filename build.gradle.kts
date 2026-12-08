@@ -85,7 +85,20 @@ dependencies {
     implementation("org.jmdns:jmdns:3.5.12")
 
     // Kotlin Compose
-    implementation(compose.desktop.currentOs)
+    // 默认跟随构建机；加 -PtargetOs=linux 可以在 Windows/macOS 上产出 Linux 用的包，
+    // 这样就能在 Windows 编好 jar 直接丢给 Debian 服务器跑（skiko 原生库按目标平台选）。
+    run {
+        val targetOs = (findProperty("targetOs") as String?)?.lowercase() ?: "current"
+        implementation(
+            when (targetOs) {
+                "linux" -> compose.desktop.linux_x64
+                "windows" -> compose.desktop.windows_x64
+                "macos", "macos_arm64", "macos-arm64" -> compose.desktop.macos_arm64
+                "macos_x64", "macos-x64" -> compose.desktop.macos_x64
+                else -> compose.desktop.currentOs
+            }
+        )
+    }
     implementation("io.github.vinceglb:filekit-compose:0.8.7")
 }
 

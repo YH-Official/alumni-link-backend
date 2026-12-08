@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────
-# 在一台全新的 Debian 上从源码构建并部署校友录后端。
+# 在一台全新的 Debian 上部署校友录后端。
 #
+# jar 默认用 Windows 上编好、发在 GitHub Release 里的预编译包，服务器不现场编译：
 #   sudo bash build-from-source.sh all      # 一条命令走完
 #
 # 也可以分步：
-#   sudo bash build-from-source.sh deps     # 装 Docker + JDK 21 + git（需要 root）
-#   bash build-from-source.sh build         # 构建 jar 和镜像
+#   sudo bash build-from-source.sh deps     # 装 Docker + git（需要 root）
+#   bash build-from-source.sh fetch         # 下载预编译 jar（约 155 MB）
+#   bash build-from-source.sh build         # 用 jar 打镜像
 #   bash build-from-source.sh db            # 建库 + 导入 alumni-dump.sql
 #   bash build-from-source.sh up            # 启动应用 + 导入 work-files.tar.gz
 #   bash build-from-source.sh files         # 只导入上传文件（图片）
 #   bash build-from-source.sh verify        # 验收，并打印后端地址
+#
+# 想真的从源码编：sudo bash build-from-source.sh all --from-source
+# （需要 JDK 21，首次约 10 分钟）
 #
 # 跑完会打印形如 http://192.168.1.100:7031/api/ 的后端地址。
 #
@@ -25,6 +30,11 @@ cd "$HERE"
 APP_IMAGE="${ALUMNI_IMAGE:-alumni-link:1.0.0}"
 DUMP="$HERE/alumni-dump.sql"
 FILES_TGZ="$HERE/work-files.tar.gz"
+# 预编译 jar：Windows 上用 publish-jar.ps1 编好发到 Release，这里直接下载，不在服务器上编。
+JAR_NAME="${JAR_NAME:-alumni-link-1.0.0-SNAPSHOT-fat.jar}"
+JAR_URL="${JAR_URL:-https://github.com/YH-Official/alumni-link-backend/releases/latest/download/$JAR_NAME}"
+JAR_SHA256="${JAR_SHA256:-}"        # 可选：填了就校验下载完整性
+JAR_MIN_MB="${JAR_MIN_MB:-100}"     # 小于这个数当成没下全
 APP_UID=10001            # 镜像里 app 用户的 uid，见 Dockerfile
 # Docker 官方源在国内各镜像点的速度差得离谱（同一台机器实测能差 100 倍以上），
 # 默认用中科大；sudo DOCKER_APT_MIRROR=<别的> 可以覆盖，bash build-from-source.sh mirror 可以测速。
@@ -264,11 +274,16 @@ print_counts() {
 # ── 命令 ──────────────────────────────────────────────────────
 
 cmd_deps() {
+    local skip_jdk="${1:-}"
     need_root deps
     check_os
     install_docker
     configure_registry_mirror
-    install_jdk
+    if [ "$skip_jdk" = "--no-jdk" ]; then
+        log "跳过 JDK（用预编译 jar 不需要在服务器上编译）"
+    else
+        install_jdk
+    fi
     log "装 git / curl"
     # docker 已预装时 install_docker 会提前返回，这里补一次索引刷新；失败也继续
     apt-get update -y >/dev/null 2>&1 || warn "apt-get update 失败，用现有索引继续"
@@ -308,17 +323,64 @@ cmd_mirror() {
     fi
 }
 
+# 下载预编译的 fat jar 到 build/libs（fetch --force 重新下）
+cmd_fetch() {
+    cd "$HERE"
+    local force="${1:-}" dest="build/libs/$JAR_NAME" size mb
+    mkdir -p build/libs
+
+    if [ -f "$dest" ] && [ "$force" != "--force" ]; then
+        mb=$(( $(stat -c%s "$dest") / 1048576 ))
+        if [ "$mb" -ge "$JAR_MIN_MB" ]; then
+            echo "  已有 $dest（${mb} MB），跳过下载。要重下：bash $0 fetch --force"
+            return 0
+        fi
+        warn "$dest 只有 ${mb} MB，像是没下全，重新下载"
+    fi
+
+    log "下载预编译 jar"
+    echo "  来源: $JAR_URL"
+    command -v curl >/dev/null 2>&1 || die "没有 curl"
+    if ! curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 --progress-bar \
+            -o "$dest.part" "$JAR_URL"; then
+        rm -f "$dest.part"
+        die "下载失败：$JAR_URL
+    GitHub 在国内经常连不上。可以在 Windows 上把包传过来：
+       scp build/libs/$JAR_NAME  root@<这台机器>:$HERE/build/libs/
+    或者用 JAR_URL=<别的地址> bash $0 fetch"
+    fi
+    mv -f "$dest.part" "$dest"
+
+    size=$(stat -c%s "$dest")
+    [ "$size" -ge $((JAR_MIN_MB * 1048576)) ] || die "下载的包只有 $((size / 1048576)) MB，不完整，重试一次"
+
+    if [ -n "${JAR_SHA256:-}" ]; then
+        local got
+        got=$(sha256sum "$dest" | cut -d' ' -f1)
+        [ "$got" = "$JAR_SHA256" ] || die "sha256 不匹配：期望 $JAR_SHA256，实际 $got"
+        echo "  sha256 校验通过"
+    fi
+    echo "  已下载: $dest（$((size / 1048576)) MB）"
+}
+
 cmd_build() {
     cd "$HERE"
-    has_jdk21 || die "没有 JDK 21。先跑：sudo bash $0 deps"
-    [ -x gradlew ] || chmod +x gradlew
+    local mode="${1:-}" jar
 
-    log "构建 fat jar（首次约 10 分钟）"
-    ./gradlew bootJar
+    if [ "$mode" = "--from-source" ]; then
+        has_jdk21 || die "没有 JDK 21。先跑：sudo bash $0 deps"
+        [ -x gradlew ] || chmod +x gradlew
+        log "从源码构建 fat jar（首次约 10 分钟）"
+        ./gradlew bootJar -PtargetOs=linux
+    else
+        cmd_fetch ""
+    fi
 
-    local jar
-    jar=$(ls -1 build/libs/*-fat.jar 2>/dev/null | head -1 || true)
-    [ -n "$jar" ] || die "没有生成 *-fat.jar，看上面的 Gradle 输出"
+    jar="build/libs/$JAR_NAME"
+    if [ ! -f "$jar" ]; then
+        jar=$(ls -1 build/libs/*-fat.jar 2>/dev/null | head -1 || true)
+    fi
+    [ -n "$jar" ] || die "没有 *-fat.jar，看上面的输出"
     echo "  产物: $jar（$(du -h "$jar" | cut -f1)）"
 
     log "构建镜像 $APP_IMAGE"
@@ -479,7 +541,11 @@ cmd_help() {
 用法：bash build-from-source.sh <命令>
 
   deps     装 Docker + compose 插件 + 镜像加速 + JDK 21 + git（需要 root）
-  build    ./gradlew bootJar 并构建 docker 镜像
+           deps --no-jdk：不装 JDK（用预编译 jar 时不需要）
+  fetch    下载 Windows 上编好的 jar（GitHub Release），不现场编译
+           已有完整包时跳过；重下：fetch --force
+  build    用 jar 打 docker 镜像（默认走预编译包）
+           build --from-source：在服务器上 ./gradlew bootJar
   db       启动数据库、导入 alumni-dump.sql、打印行数
            已建过库时跳过；要换成最新导出：db --force（先删库）
   files    把 work-files.tar.gz 解进容器 /app/work/files 并改属主
@@ -497,16 +563,22 @@ EOF
 }
 
 case "${1:-help}" in
-    deps)   cmd_deps ;;
-    build)  cmd_build ;;
+    deps)   cmd_deps "${2:-}" ;;
+    fetch)  cmd_fetch "${2:-}" ;;
+    build)  cmd_build "${2:-}" ;;
     db)     cmd_db "${2:-}" ;;
     files)  cmd_files "${2:-}" ;;
     up)     cmd_up "${2:-}" ;;
     verify) cmd_verify ;;
     mirror) cmd_mirror ;;
     all)
-        cmd_deps
-        cmd_build
+        if [ "${2:-}" = "--from-source" ]; then
+            cmd_deps ""
+            cmd_build "--from-source"
+        else
+            cmd_deps "--no-jdk"
+            cmd_build ""
+        fi
         cmd_db
         cmd_up
         cmd_verify
