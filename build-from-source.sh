@@ -4,6 +4,10 @@
 #
 # jar 默认用 Windows 上编好、发在 Gitee 发行版里的预编译包（国内快），
 # 服务器不现场编译。Gitee 附件单个限 100 MB，所以 jar 切片传，脚本自动拼回来并校验 sha256：
+# 一行装完（没有仓库目录时会自动把代码拉到 /opt/alumni-link）：
+#   curl -fsSL https://gitee.com/yh-official/alumni-link-backend/raw/master/build-from-source.sh | sudo bash -s all
+#
+# win 上已经 clone 了的，照旧：
 #   sudo bash build-from-source.sh all      # 一条命令走完
 #
 # 也可以分步：
@@ -18,15 +22,25 @@
 # 想真的从源码编：sudo bash build-from-source.sh all --from-source
 # （需要 JDK 21，首次约 10 分钟）
 #
-# 跑完会打印形如 http://192.168.1.100:7031/api/ 的后端地址。
+# 跑完会打印形如 http://1.2.3.4:7031/api/ 的后端地址。
 #
 # 前提：在仓库根目录执行（docker-compose.yml、gradlew、alumni-dump.sql 都在这）。
 # 离线/无网环境不要用这个脚本，用 debian-deploy.sh + 镜像 tar.gz。
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$HERE"
+# 代码仓库和落地目录：curl|bash 运行时用得上
+REPO_URL="${REPO_URL:-https://gitee.com/yh-official/alumni-link-backend.git}"
+INSTALL_DIR="${INSTALL_DIR:-/opt/alumni-link}"
+
+SELF="${BASH_SOURCE[0]:-$0}"
+if [ -f "$SELF" ]; then
+    HERE="$(cd "$(dirname "$SELF")" && pwd)"
+else
+    HERE=""
+fi
+# curl | bash 时 $0 是 "bash"，没有真实路径，HERE 为空
+[ -n "$HERE" ] || HERE="$(pwd)"
 
 APP_IMAGE="${ALUMNI_IMAGE:-alumni-link:1.0.0}"
 DUMP="$HERE/alumni-dump.sql"
@@ -65,6 +79,32 @@ warn() { printf '\033[1;33m[注意]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\n\033[1;31m[错误]\033[0m %s\n' "$*" >&2; exit 1; }
 
 need_root() { [ "$(id -u)" -eq 0 ] || die "这一步要 root：sudo bash $0 ${1:-}"; }
+
+# ── 仓库文件不在（典型是 curl | bash）就先拉一份代码，再带着参数重跑自己 ──
+if [ ! -f "$HERE/docker-compose.yml" ] || [ ! -f "$HERE/alumni-dump.sql" ]; then
+    log "当前目录没有仓库文件，先把代码拉到 $INSTALL_DIR"
+    command -v git >/dev/null 2>&1 || die "没有 git。先装：apt-get update && apt-get install -y git
+    或者手动 clone 后再跑本脚本：
+      git clone $REPO_URL $INSTALL_DIR && cd $INSTALL_DIR && sudo bash build-from-source.sh ${1:-all}"
+
+    if [ -d "$INSTALL_DIR/.git" ]; then
+        log "更新已有代码：$INSTALL_DIR"
+        git -C "$INSTALL_DIR" fetch --depth 1 origin master >/dev/null 2>&1 || true
+        git -C "$INSTALL_DIR" reset --hard origin/master >/dev/null 2>&1 \
+            || warn "更新失败，用本地现有代码继续"
+    else
+        mkdir -p "$(dirname "$INSTALL_DIR")" \
+            || die "建不了 $INSTALL_DIR（要 root：curl … | sudo bash -s ${1:-all}）"
+        git clone --depth 1 "$REPO_URL" "$INSTALL_DIR" \
+            || die "clone 失败：$REPO_URL
+    换源可以加环境变量：REPO_URL=<别的仓库地址>"
+    fi
+
+    cd "$INSTALL_DIR"
+    exec bash "$INSTALL_DIR/build-from-source.sh" "$@"
+fi
+
+cd "$HERE"
 
 compose() {
     if docker compose version >/dev/null 2>&1; then
