@@ -2,7 +2,8 @@
 # ─────────────────────────────────────────────────────────────
 # 在一台全新的 Debian 上部署校友录后端。
 #
-# jar 默认用 Windows 上编好、发在 GitHub Release 里的预编译包，服务器不现场编译：
+# jar 默认用 Windows 上编好、发在 Gitee 发行版里的预编译包（国内快），
+# 服务器不现场编译。Gitee 附件单个限 100 MB，所以 jar 切片传，脚本自动拼回来并校验 sha256：
 #   sudo bash build-from-source.sh all      # 一条命令走完
 #
 # 也可以分步：
@@ -32,9 +33,14 @@ DUMP="$HERE/alumni-dump.sql"
 FILES_TGZ="$HERE/work-files.tar.gz"
 # 预编译 jar：Windows 上用 publish-jar.ps1 编好发到 Release，这里直接下载，不在服务器上编。
 JAR_NAME="${JAR_NAME:-alumni-link-1.0.0-SNAPSHOT-fat.jar}"
+# Gitee 的发行版附件单个不能超过 100 MB，所以 jar 切成几片 + 一个 parts.txt 清单。
+# 默认走 Gitee（国内快），失败再退回 GitHub 上的整包。
+JAR_MANIFEST_URL="${JAR_MANIFEST_URL:-https://gitee.com/yh-official/alumni-link-backend/releases/download/jar/parts.txt}"
 JAR_URL="${JAR_URL:-https://github.com/YH-Official/alumni-link-backend/releases/latest/download/$JAR_NAME}"
-JAR_SHA256="${JAR_SHA256:-}"        # 可选：填了就校验下载完整性
+JAR_SHA256="${JAR_SHA256:-}"        # 可选：填了就校验（整包下载时用；分片以清单里的 sha256 为准）
 JAR_MIN_MB="${JAR_MIN_MB:-100}"     # 小于这个数当成没下全
+# 终端里显示进度条，被重定向到日志文件时安静点
+if [ -t 1 ]; then CURL_PROGRESS="--progress-bar"; else CURL_PROGRESS="--no-progress-meter"; fi
 APP_UID=10001            # 镜像里 app 用户的 uid，见 Dockerfile
 # Docker 官方源在国内各镜像点的速度差得离谱（同一台机器实测能差 100 倍以上），
 # 默认用中科大；sudo DOCKER_APT_MIRROR=<别的> 可以覆盖，bash build-from-source.sh mirror 可以测速。
@@ -323,11 +329,85 @@ cmd_mirror() {
     fi
 }
 
+# 从 Gitee 发行版按清单下载分片、拼成 jar（单个附件不能超过 100 MB）
+fetch_parts() {                     # fetch_parts <目标文件>，成功返回 0
+    local dest="$1" dir manifest base total=0 n=0 want_sha="" kind a b name size got
+    dir=$(mktemp -d) || return 1
+    manifest="$dir/parts.txt"
+    base="${JAR_MANIFEST_URL%/*}"
+
+    if ! curl -fsSL --retry 2 --connect-timeout 20 -o "$manifest" "$JAR_MANIFEST_URL" 2>/dev/null; then
+        rm -rf "$dir"; return 1
+    fi
+    total=$(grep -c '^part ' "$manifest" 2>/dev/null || echo 0)
+    if [ "${total:-0}" -eq 0 ]; then
+        rm -rf "$dir"; return 1
+    fi
+
+    log "下载预编译 jar（分片，共 $total 片）"
+    echo "  清单: $JAR_MANIFEST_URL"
+
+    : > "$dest.part"
+    while read -r kind a b; do
+        case "$kind" in
+            sha256) want_sha="$a" ;;
+            part)
+                n=$((n + 1)); name="$a"; size="${b:-0}"
+                printf '  [%d/%d] %s（%d MB）\n' "$n" "$total" "$name" "$((size / 1048576))"
+                if ! curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 $CURL_PROGRESS \
+                        -o "$dir/$name" "$base/$name"; then
+                    rm -rf "$dir"; rm -f "$dest.part"; return 1
+                fi
+                if [ "$size" -gt 0 ] && [ "$(stat -c%s "$dir/$name")" -ne "$size" ]; then
+                    warn "$name 大小不对（期望 $size 字节），重来"
+                    rm -rf "$dir"; rm -f "$dest.part"; return 1
+                fi
+                cat "$dir/$name" >> "$dest.part"
+                ;;
+        esac
+    done < "$manifest"
+    rm -rf "$dir"
+
+    if [ -n "$want_sha" ]; then
+        got=$(sha256sum "$dest.part" | cut -d' ' -f1)
+        if [ "$got" != "$want_sha" ]; then
+            rm -f "$dest.part"
+            warn "拼接后 sha256 不匹配：期望 $want_sha，实际 $got"
+            return 1
+        fi
+        echo "  sha256 校验通过"
+    fi
+    mv -f "$dest.part" "$dest"
+    return 0
+}
+
+# 整包下载（GitHub 那条路，作为分片失败时的备用）
+fetch_single() {                    # fetch_single <目标文件>
+    local dest="$1" got
+    log "下载预编译 jar（整包）"
+    echo "  来源: $JAR_URL"
+    if ! curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 $CURL_PROGRESS \
+            -o "$dest.part" "$JAR_URL"; then
+        rm -f "$dest.part"; return 1
+    fi
+    if [ -n "${JAR_SHA256:-}" ]; then
+        got=$(sha256sum "$dest.part" | cut -d' ' -f1)
+        if [ "$got" != "$JAR_SHA256" ]; then
+            rm -f "$dest.part"
+            warn "sha256 不匹配：期望 $JAR_SHA256，实际 $got"
+            return 1
+        fi
+        echo "  sha256 校验通过"
+    fi
+    mv -f "$dest.part" "$dest"
+}
+
 # 下载预编译的 fat jar 到 build/libs（fetch --force 重新下）
 cmd_fetch() {
     cd "$HERE"
     local force="${1:-}" dest="build/libs/$JAR_NAME" size mb
     mkdir -p build/libs
+    command -v curl >/dev/null 2>&1 || die "没有 curl"
 
     if [ -f "$dest" ] && [ "$force" != "--force" ]; then
         mb=$(( $(stat -c%s "$dest") / 1048576 ))
@@ -338,28 +418,19 @@ cmd_fetch() {
         warn "$dest 只有 ${mb} MB，像是没下全，重新下载"
     fi
 
-    log "下载预编译 jar"
-    echo "  来源: $JAR_URL"
-    command -v curl >/dev/null 2>&1 || die "没有 curl"
-    if ! curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 --progress-bar \
-            -o "$dest.part" "$JAR_URL"; then
-        rm -f "$dest.part"
-        die "下载失败：$JAR_URL
-    GitHub 在国内经常连不上。可以在 Windows 上把包传过来：
+    rm -f "$dest" "$dest.part"
+    if fetch_parts "$dest"; then
+        :
+    else
+        warn "Gitee 分片下载失败，改用整包地址重试"
+        fetch_single "$dest" || die "两条路都失败了。
+    可以在 Windows 上把包传过来：
        scp build/libs/$JAR_NAME  root@<这台机器>:$HERE/build/libs/
-    或者用 JAR_URL=<别的地址> bash $0 fetch"
+    或者换个地址：JAR_MANIFEST_URL=<清单地址> bash $0 fetch"
     fi
-    mv -f "$dest.part" "$dest"
 
     size=$(stat -c%s "$dest")
     [ "$size" -ge $((JAR_MIN_MB * 1048576)) ] || die "下载的包只有 $((size / 1048576)) MB，不完整，重试一次"
-
-    if [ -n "${JAR_SHA256:-}" ]; then
-        local got
-        got=$(sha256sum "$dest" | cut -d' ' -f1)
-        [ "$got" = "$JAR_SHA256" ] || die "sha256 不匹配：期望 $JAR_SHA256，实际 $got"
-        echo "  sha256 校验通过"
-    fi
     echo "  已下载: $dest（$((size / 1048576)) MB）"
 }
 

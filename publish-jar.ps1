@@ -1,17 +1,26 @@
-﻿# 在 Windows 上编 Linux 版 fat jar，并发布到 GitHub Release，供 Debian 端直接下载。
+﻿# 在 Windows 上编 Linux 版 fat jar，同时发布到 GitHub Release 和 Gitee 发行版，
+# 供 Debian 端直接下载（默认从 Gitee 下，国内快）。
 #
-#   .\publish-jar.ps1                  # 编译 + 发布到 tag=jar 的 Release
+#   .\publish-jar.ps1                  # 编译 + 发布到两个站
 #   .\publish-jar.ps1 -SkipBuild       # 用现有 build/libs/*-fat.jar 直接发布
+#   .\publish-jar.ps1 -SkipGitee       # 只发 GitHub
+#   .\publish-jar.ps1 -SkipPush        # 只传 jar，不推代码
 #   .\publish-jar.ps1 -Tag jar-2       # 换一个 Release tag
 #
 # 依赖：本机 JDK 21（gradle toolchain 需要）、git 凭据管理器里存过 GitHub 账号。
-# 令牌从 git credential 里取，不写进任何文件；需要 repo 权限（GCM 里的是 gho_ 令牌）。
+# GitHub 令牌从 git credential 里取，不写进任何文件；
+# Gitee 令牌用 -GiteeToken 或环境变量 GITEE_TOKEN，都没有就用下面的默认值。
 
 param(
     [string]$Tag = "jar",
     [switch]$SkipBuild,
     [string]$Repo = "YH-Official/alumni-link-backend",
-    [string]$AssetName = ""
+    [string]$AssetName = "",
+    [string]$GiteeRepo = "yh-official/alumni-link-backend",
+    [string]$GiteeToken = $env:GITEE_TOKEN,
+    [int]$SplitMB = 80,
+    [switch]$SkipGitee,
+    [switch]$SkipPush
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,6 +29,9 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
+
+# Gitee 个人访问令牌（只给了 projects 权限，能传发行版附件）
+if (-not $GiteeToken) { $GiteeToken = "569ee4fb793bf183d734f2d9a6a236d8" }
 
 function Step($msg) { Write-Host "`n==> $msg" -ForegroundColor Cyan }
 
@@ -169,13 +181,130 @@ try {
     Write-Host "  （tag 没跟着更新，不影响下载）"
 }
 
-# ── 5. 打印给 Debian 用的地址 ──────────────────────────────
+# ── 5. Gitee 发行版（单个附件上限 100 MB，所以切片 + 清单）────
+$giteeManifest = ""
+if (-not $SkipGitee) {
+    if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) {
+        Step "跳过 Gitee（没有 curl.exe）"
+    } else {
+        Step "发布到 Gitee（$GiteeRepo）"
+        $gApi = "https://gitee.com/api/v5/repos/$GiteeRepo"
+
+        # Gitee 不支持删单个附件（405），只能删掉整个发行版重建，
+        # 否则每发一次就多一套重名附件
+        $rel = $null
+        try {
+            $all = Invoke-RestMethod -Uri "$gApi/releases?access_token=$GiteeToken&per_page=100" -TimeoutSec 60
+            $rel = @($all) | Where-Object { $_.tag_name -eq $Tag } | Select-Object -First 1
+        } catch {
+            Write-Host "  查发行版失败: $($_.Exception.Message)"
+        }
+        if ($rel) {
+            try {
+                Invoke-RestMethod -Method Delete -Uri "$gApi/releases/$($rel.id)?access_token=$GiteeToken" -TimeoutSec 60 | Out-Null
+                Write-Host "  删掉旧发行版 id=$($rel.id)（连带清空附件）"
+            } catch {
+                Write-Host "  删旧发行版失败: $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+            $rel = $null
+        }
+
+        $head = (git rev-parse HEAD).Trim()
+        $rel = Invoke-RestMethod -Method Post -Uri "$gApi/releases" -Body @{
+            access_token     = $GiteeToken
+            tag_name         = $Tag
+            name             = "预编译 jar（Linux x64）"
+            target_commitish = $head
+            body             = "Windows 上编的 Linux 版 fat jar。单个附件上限 100 MB，所以切成几片，配 parts.txt 清单。`n`nsha256: $sha"
+        } -TimeoutSec 60
+        Write-Host "  新建发行版 id=$($rel.id)  tag=$($rel.tag_name)"
+
+        # 切片
+        $tmp = Join-Path $env:TEMP "gitee-parts"
+        if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+        New-Item -ItemType Directory -Path $tmp | Out-Null
+        $chunk = $SplitMB * 1MB
+        $names = @()
+        $inStream = [IO.File]::OpenRead($jar)
+        $outStream = $null
+        try {
+            $buf = New-Object byte[] (4MB)
+            $idx = 0; $written = 0
+            while (($read = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {
+                if ($null -eq $outStream -or $written -ge $chunk) {
+                    if ($outStream) { $outStream.Dispose() }
+                    $idx++
+                    $pn = Join-Path $tmp ("{0}.part{1:D3}" -f $AssetName, $idx)
+                    $outStream = [IO.File]::Open($pn, 'Create')
+                    $written = 0
+                    $names += (Split-Path $pn -Leaf)
+                }
+                $outStream.Write($buf, 0, $read); $written += $read
+            }
+        } finally {
+            if ($outStream) { $outStream.Dispose() }
+            $inStream.Dispose()
+        }
+
+        # 清单 + sha256
+        $lines = @("sha256 $sha")
+        foreach ($n in $names) {
+            $lines += "part $n $((Get-Item (Join-Path $tmp $n)).Length)"
+        }
+        $manifestPath = Join-Path $tmp "parts.txt"
+        [IO.File]::WriteAllText($manifestPath, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+        $shaPath = Join-Path $tmp "$AssetName.sha256"
+        [IO.File]::WriteAllText($shaPath, "$sha  $AssetName", [Text.UTF8Encoding]::new($false))
+
+        Write-Host "  切成 $($names.Count) 片（每片 $SplitMB MB）"
+
+        $toUpload = @($manifestPath) + @($shaPath) + @($names | ForEach-Object { Join-Path $tmp $_ })
+        foreach ($p in $toUpload) {
+            $fn = Split-Path $p -Leaf
+            $sw2 = [Diagnostics.Stopwatch]::StartNew()
+            $resp = & curl.exe -s -w "`n%{http_code}" -X POST "$gApi/releases/$($rel.id)/attach_files" `
+                -F "access_token=$GiteeToken" -F "file=@$p;filename=$fn" 2>&1 | Out-String
+            $sw2.Stop()
+            $code = ($resp.Trim() -split "`n")[-1]
+            if ($code -eq "201") {
+                Write-Host ("  {0,-50} {1,7:N1} MB  {2,3} 秒" -f $fn, ((Get-Item $p).Length / 1MB), [int]$sw2.Elapsed.TotalSeconds) -ForegroundColor Green
+            } else {
+                Write-Host ("  上传失败 {0}: {1}" -f $fn, $resp.Substring(0, [Math]::Min(160, $resp.Length))) -ForegroundColor Red
+            }
+        }
+        Remove-Item $tmp -Recurse -Force
+
+        $giteeManifest = "https://gitee.com/$GiteeRepo/releases/download/$Tag/parts.txt"
+    }
+}
+
+# ── 6. 推代码（工作区干净才推）──────────────────────────────
+if (-not $SkipPush) {
+    Step "同步代码到远端"
+    $dirty = @(git status --porcelain | Where-Object { $_ -notmatch 'runtime/dbdata' })
+    if ($dirty.Count -gt 0) {
+        Write-Host "  有未提交改动，跳过推代码。先 git commit 再跑一次。" -ForegroundColor Yellow
+    } else {
+        $gUrl = "https://yh-official:$GiteeToken@gitee.com/$GiteeRepo.git"
+        $out = git -c credential.helper= push $gUrl master 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) { Write-Host "  gitee 已同步" -ForegroundColor Green }
+        else { Write-Host "  gitee 推送失败: $(($out.Trim() -split "`n")[-1])" -ForegroundColor Yellow }
+
+        if (git remote | Where-Object { $_ -eq "github" }) {
+            $out = git push github master 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0) { Write-Host "  github 已同步" -ForegroundColor Green }
+            else { Write-Host "  github 推送失败（不影响部署）: $(($out.Trim() -split "`n")[-1])" -ForegroundColor Yellow }
+        }
+    }
+}
+
+# ── 7. 打印给 Debian 用的地址 ──────────────────────────────
 Step "完成"
-Write-Host "  下载地址（固定，指向 latest）:"
-Write-Host "    https://github.com/$Repo/releases/latest/download/$AssetName" -ForegroundColor Green
-Write-Host "  或指定 tag:"
-Write-Host "    https://github.com/$Repo/releases/download/$Tag/$AssetName"
-Write-Host ""
-Write-Host "  Debian 上执行：" -ForegroundColor Yellow
-Write-Host "    bash build-from-source.sh fetch    # 下载 jar"
-Write-Host "    bash build-from-source.sh build    # 直接用这个 jar 打镜像"
+Write-Host "  Debian 一键部署（自动从 Gitee 下载分片并校验）:" -ForegroundColor Yellow
+Write-Host "    sudo bash build-from-source.sh all"
+if ($giteeManifest) {
+    Write-Host "  清单地址（脚本里默认就是这个）:"
+    Write-Host "    $giteeManifest" -ForegroundColor Green
+}
+Write-Host "  GitHub 整包（备用）:"
+Write-Host "    https://github.com/$Repo/releases/latest/download/$AssetName"
