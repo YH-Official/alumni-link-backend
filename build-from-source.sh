@@ -32,6 +32,8 @@ set -euo pipefail
 # 代码仓库和落地目录：curl|bash 运行时用得上
 REPO_URL="${REPO_URL:-https://gitee.com/yh-official/alumni-link-backend.git}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/alumni-link}"
+# 机器上没有 git 时用它下源码（Debian 新装的机器 git 常常还没装）
+ARCHIVE_URL="${ARCHIVE_URL:-https://gitee.com/yh-official/alumni-link-backend/repository/archive/master.tar.gz}"
 
 SELF="${BASH_SOURCE[0]:-$0}"
 if [ -f "$SELF" ]; then
@@ -80,26 +82,52 @@ die()  { printf '\n\033[1;31m[错误]\033[0m %s\n' "$*" >&2; exit 1; }
 
 need_root() { [ "$(id -u)" -eq 0 ] || die "这一步要 root：sudo bash $0 ${1:-}"; }
 
+# 没有 git 时直接下源码压缩包（Debian 新装的机器上 git 常常还没装）
+fetch_archive() {                   # fetch_archive <目标目录>
+    local dir="$1" tmp size
+    command -v curl >/dev/null 2>&1 || return 1
+    command -v tar  >/dev/null 2>&1 || return 1
+    tmp=$(mktemp -d) || return 1
+    printf '  下载源码包 %s\n' "$ARCHIVE_URL"
+    if ! curl -fSL --retry 3 --retry-delay 2 --connect-timeout 20 $CURL_PROGRESS \
+            -o "$tmp/src.tar.gz" "$ARCHIVE_URL" </dev/null; then
+        rm -rf "$tmp"; return 1
+    fi
+    size=$(( $(stat -c%s "$tmp/src.tar.gz") / 1048576 ))
+    printf '  已下载 %s MB，解压到 %s\n' "$size" "$dir"
+    mkdir -p "$dir" || { rm -rf "$tmp"; return 1; }
+    if ! tar -xzf "$tmp/src.tar.gz" -C "$dir" --strip-components=1; then
+        rm -rf "$tmp"; return 1
+    fi
+    rm -rf "$tmp"
+    return 0
+}
+
 # ── 仓库文件不在（典型是 curl | bash）就先拉一份代码，再带着参数重跑自己 ──
 if [ ! -f "$HERE/docker-compose.yml" ] || [ ! -f "$HERE/alumni-dump.sql" ]; then
     log "当前目录没有仓库文件，先把代码拉到 $INSTALL_DIR"
-    command -v git >/dev/null 2>&1 || die "没有 git。先装：apt-get update && apt-get install -y git
-    或者手动 clone 后再跑本脚本：
-      git clone $REPO_URL $INSTALL_DIR && cd $INSTALL_DIR && sudo bash build-from-source.sh ${1:-all}"
+    mkdir -p "$(dirname "$INSTALL_DIR")" \
+        || die "建不了 $INSTALL_DIR（要 root：curl … | sudo bash -s ${1:-all}）"
 
-    if [ -d "$INSTALL_DIR/.git" ]; then
+    if [ -d "$INSTALL_DIR/.git" ] && command -v git >/dev/null 2>&1; then
         log "更新已有代码：$INSTALL_DIR"
-        git -C "$INSTALL_DIR" fetch --depth 1 origin master >/dev/null 2>&1 || true
-        git -C "$INSTALL_DIR" reset --hard origin/master >/dev/null 2>&1 \
+        git -C "$INSTALL_DIR" fetch --depth 1 origin master </dev/null >/dev/null 2>&1 || true
+        git -C "$INSTALL_DIR" reset --hard origin/master </dev/null >/dev/null 2>&1 \
             || warn "更新失败，用本地现有代码继续"
-    else
-        mkdir -p "$(dirname "$INSTALL_DIR")" \
-            || die "建不了 $INSTALL_DIR（要 root：curl … | sudo bash -s ${1:-all}）"
-        git clone --depth 1 "$REPO_URL" "$INSTALL_DIR" \
-            || die "clone 失败：$REPO_URL
-    换源可以加环境变量：REPO_URL=<别的仓库地址>"
+    elif command -v git >/dev/null 2>&1 && [ ! -e "$INSTALL_DIR/docker-compose.yml" ]; then
+        log "git clone $REPO_URL"
+        git clone --depth 1 "$REPO_URL" "$INSTALL_DIR" </dev/null \
+            || warn "clone 失败，改用源码压缩包"
     fi
 
+    # 没有 git、clone 失败、或目录不是 git 仓库时，退回压缩包（重跑就重新解压，等于更新）
+    if [ ! -d "$INSTALL_DIR/.git" ] || [ ! -f "$INSTALL_DIR/docker-compose.yml" ]; then
+        log "下载源码压缩包（不需要 git）"
+        fetch_archive "$INSTALL_DIR" || die "源码包也下不下来：$ARCHIVE_URL
+    换源可以加环境变量：REPO_URL=<仓库地址> ARCHIVE_URL=<压缩包地址>"
+    fi
+
+    [ -f "$INSTALL_DIR/docker-compose.yml" ] || die "代码没落地成功，检查 $INSTALL_DIR"
     cd "$INSTALL_DIR"
     exec bash "$INSTALL_DIR/build-from-source.sh" "$@"
 fi
