@@ -57,7 +57,7 @@ JAR_SHA256="${JAR_SHA256:-}"        # 可选：填了就校验（整包下载时
 JAR_MIN_MB="${JAR_MIN_MB:-100}"     # 小于这个数当成没下全
 # 基础镜像：默认 eclipse-temurin:21-jre。拉不动就按 BASE_MIRRORS 里的镜像站挨个试。
 BASE_IMAGE="${BASE_IMAGE:-eclipse-temurin:21-jre}"
-BASE_MIRRORS="${BASE_MIRRORS:-docker.m.daocloud.io docker.1ms.run}"
+BASE_MIRRORS="${BASE_MIRRORS:-docker.m.daocloud.io docker.1panel.live hub.1panel.dev docker.1ms.run}"
 BASE_PULL_TIMEOUT="${BASE_PULL_TIMEOUT:-120}"   # 每个镜像站最多等这么久，卡住就换下一个
 DB_IMAGE="${DB_IMAGE:-mariadb:11.4}"
 # 终端里显示进度条，被重定向到日志文件时安静点
@@ -253,28 +253,47 @@ EOF
 # 基础镜像：docker.io 直连慢、daemon 里的加速源又不一定生效，
 # 这里显式从镜像站拉，拉到了打成原名这个 tag，docker build / compose 就不会再去外网。
 ensure_image() {                    # ensure_image <镜像名>
-    local img="$1" m ref start
+    local img="$1" m ref start rc logf code
     if docker image inspect "$img" >/dev/null 2>&1; then
         log "镜像已在本地：$img"
         return 0
     fi
     log "拉取镜像 $img"
+    logf=$(mktemp)
     for m in $BASE_MIRRORS; do
         # 带斜杠的（已指定仓库）不套镜像站前缀
         case "$img" in
             */*) ref="$img" ;;
             *)   ref="$m/library/$img" ;;
         esac
+
+        # 先花 5 秒看站点活不活，免得在死站上干等超时
+        if [ "$ref" != "$img" ]; then
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "https://$m/v2/" 2>/dev/null || true)
+            case "$code" in
+                ""|000)
+                    printf '  %s … 连不上，跳过\n' "$m"
+                    continue
+                    ;;
+            esac
+        fi
+
         printf '  试 %s … ' "$ref"
         start=$(date +%s)
-        if timeout "${BASE_PULL_TIMEOUT:-120}" docker pull "$ref" >/dev/null 2>&1; then
+        timeout "${BASE_PULL_TIMEOUT:-120}" docker pull "$ref" >"$logf" 2>&1
+        rc=$?
+        if [ $rc -eq 0 ]; then
             [ "$ref" != "$img" ] && docker tag "$ref" "$img"
             printf '成功，%s 秒\n' "$(( $(date +%s) - start ))"
+            rm -f "$logf"
             return 0
         fi
         printf '失败（%s 秒）\n' "$(( $(date +%s) - start ))"
+        # 把 docker 的真实报错露出来，方便判断是 DNS、证书还是超时
+        tail -2 "$logf" | sed 's/^/      /' >&2
         [ "$ref" = "$img" ] && break
     done
+    rm -f "$logf"
     warn "镜像站都没成功，直连 docker.io 试试（会很慢）"
     docker pull "$img" \
         || die "拉不到 $img。可以用 BASE_MIRRORS=\"<镜像站>\" 指定别的，或者先 scp 一个镜像 tar 过来：docker load -i xxx.tar"
