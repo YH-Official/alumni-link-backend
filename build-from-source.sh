@@ -26,7 +26,16 @@ APP_IMAGE="${ALUMNI_IMAGE:-alumni-link:1.0.0}"
 DUMP="$HERE/alumni-dump.sql"
 FILES_TGZ="$HERE/work-files.tar.gz"
 APP_UID=10001            # 镜像里 app 用户的 uid，见 Dockerfile
-DOCKER_MIRROR="${DOCKER_APT_MIRROR:-https://mirrors.aliyun.com/docker-ce}"
+# Docker 官方源在国内各镜像点的速度差得离谱（同一台机器实测能差 100 倍以上），
+# 默认用中科大；sudo DOCKER_APT_MIRROR=<别的> 可以覆盖，bash build-from-source.sh mirror 可以测速。
+DOCKER_MIRRORS=(
+    "https://mirrors.ustc.edu.cn/docker-ce"
+    "https://repo.huaweicloud.com/docker-ce"
+    "https://mirrors.tuna.tsinghua.edu.cn/docker-ce"
+    "https://mirrors.cloud.tencent.com/docker-ce"
+    "https://mirrors.aliyun.com/docker-ce"
+)
+DOCKER_MIRROR="${DOCKER_APT_MIRROR:-${DOCKER_MIRRORS[0]}}"
 JDK_TARBALL_VERSION="${JDK_TARBALL_VERSION:-21.0.13.1_2}"
 JDK_TUNA="https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk"
 
@@ -103,6 +112,22 @@ EOF
     fi
     docker --version
     docker compose version
+}
+
+# 测一个源的下载速度（MB/s）：从 Packages 索引里挑 containerd.io，下载它的前 4MB
+mirror_speed() {                    # mirror_speed <源地址> <发行版代号>
+    local base="$1" codename="$2" idx path got
+    idx="$base/linux/debian/dists/$codename/stable/binary-amd64/Packages"
+    path=$(curl -fsSL --max-time 10 "$idx" 2>/dev/null \
+           | awk '/^Filename: .*containerd\.io_/{print $2; exit}' || true)
+    if [ -z "${path:-}" ]; then
+        path=$(curl -fsSL --max-time 10 "$idx" 2>/dev/null \
+               | awk '/^Filename: /{print $2; exit}' || true)
+    fi
+    if [ -z "${path:-}" ]; then echo 0; return 0; fi
+    got=$(curl -s -o /dev/null -r 0-4000000 --max-time 12 \
+          -w '%{speed_download}' "$base/linux/debian/$path" 2>/dev/null || true)
+    awk -v s="${got:-0}" 'BEGIN{printf "%.2f", s/1048576}'
 }
 
 configure_registry_mirror() {
@@ -254,6 +279,33 @@ cmd_deps() {
     docker compose version
     javac -version
     warn "普通用户想免 sudo 用 docker：sudo usermod -aG docker \$USER 然后重新登录"
+}
+
+# 各 Docker apt 源测速，挑最快的
+cmd_mirror() {
+    local codename="${MIRROR_CODENAME:-}"
+    if [ -z "$codename" ] && [ -r /etc/os-release ]; then
+        # shellcheck disable=SC1091
+        codename=$(. /etc/os-release; printf '%s' "${VERSION_CODENAME:-}")
+    fi
+    codename="${codename:-trixie}"
+
+    log "测速：每个源下载 4MB（代号 $codename）"
+    local best="" bestv=0 m v
+    for m in "${DOCKER_MIRRORS[@]}"; do
+        v=$(mirror_speed "$m" "$codename")
+        printf '  %-50s %7s MB/s\n' "$m" "$v"
+        if awk -v a="$v" -v b="$bestv" 'BEGIN{exit !(a>b)}'; then
+            best="$m"; bestv="$v"
+        fi
+    done
+    echo
+    if [ -n "$best" ]; then
+        echo "  最快: $best（$bestv MB/s）"
+        echo "  用它装：sudo DOCKER_APT_MIRROR=$best bash $0 deps"
+    else
+        warn "所有源都测不通，检查网络或代理"
+    fi
 }
 
 cmd_build() {
@@ -435,8 +487,10 @@ cmd_help() {
   up       启动应用并等待健康，顺带导入上传文件
   verify   验收：容器 / 数据库连接 / HTTP / 数据
   all      deps + build + db + up + verify
+  mirror   测各个 Docker apt 源的速度，挑最快的（装依赖前跑一下很有用）
 
   up / verify 结束会打印后端地址，形如 http://192.168.1.100:7031/api/
+  Docker 源默认用中科大；换源：sudo DOCKER_APT_MIRROR=<地址> bash build-from-source.sh deps
 
 离线环境请改用 debian-deploy.sh（镜像 tar.gz 那条路）。
 EOF
@@ -449,6 +503,7 @@ case "${1:-help}" in
     files)  cmd_files "${2:-}" ;;
     up)     cmd_up "${2:-}" ;;
     verify) cmd_verify ;;
+    mirror) cmd_mirror ;;
     all)
         cmd_deps
         cmd_build
