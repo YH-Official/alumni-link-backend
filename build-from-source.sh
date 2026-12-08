@@ -39,6 +39,10 @@ JAR_MANIFEST_URL="${JAR_MANIFEST_URL:-https://gitee.com/yh-official/alumni-link-
 JAR_URL="${JAR_URL:-https://github.com/YH-Official/alumni-link-backend/releases/latest/download/$JAR_NAME}"
 JAR_SHA256="${JAR_SHA256:-}"        # 可选：填了就校验（整包下载时用；分片以清单里的 sha256 为准）
 JAR_MIN_MB="${JAR_MIN_MB:-100}"     # 小于这个数当成没下全
+# 基础镜像：默认 eclipse-temurin:21-jre。拉不动就按 BASE_MIRRORS 里的镜像站挨个试。
+BASE_IMAGE="${BASE_IMAGE:-eclipse-temurin:21-jre}"
+BASE_MIRRORS="${BASE_MIRRORS:-docker.m.daocloud.io docker.1ms.run}"
+BASE_PULL_TIMEOUT="${BASE_PULL_TIMEOUT:-120}"   # 每个镜像站最多等这么久，卡住就换下一个
 # 终端里显示进度条，被重定向到日志文件时安静点
 if [ -t 1 ]; then CURL_PROGRESS="--progress-bar"; else CURL_PROGRESS="--no-progress-meter"; fi
 APP_UID=10001            # 镜像里 app 用户的 uid，见 Dockerfile
@@ -148,20 +152,26 @@ mirror_speed() {                    # mirror_speed <源地址> <发行版代号>
 
 configure_registry_mirror() {
     local f=/etc/docker/daemon.json
+    # daocloud 现在稳定，1ms 经常拉到一半卡死；docker 按顺序试，第一个卡住就全卡住
+    if [ -f "$f" ] && grep -q 'm\.daocloud\.io' "$f"; then
+        log "镜像加速已配好（daocloud 优先），跳过"
+        return 0
+    fi
     if [ -f "$f" ] && grep -q 'registry-mirrors' "$f"; then
-        log "registry-mirrors 已配置，跳过"
+        warn "$f 里的镜像加速是旧的（1ms 现在经常卡死），不覆盖你的文件"
+        warn "想换就改成：\"registry-mirrors\": [\"https://docker.m.daocloud.io\", \"https://docker.1ms.run\"]"
         return 0
     fi
     if [ -f "$f" ]; then
         warn "$f 已存在但不含 registry-mirrors，不覆盖。若拉不到基础镜像，"
-        warn "请手动往里加：\"registry-mirrors\": [\"https://docker.1ms.run\"]"
+        warn "请手动往里加：\"registry-mirrors\": [\"https://docker.m.daocloud.io\"]"
         return 0
     fi
     log "配置镜像加速（拉 eclipse-temurin 基础镜像用）"
     mkdir -p /etc/docker
     cat > "$f" <<'EOF'
 {
-  "registry-mirrors": ["https://docker.1ms.run", "https://docker.m.daocloud.io"]
+  "registry-mirrors": ["https://docker.m.daocloud.io", "https://docker.1ms.run"]
 }
 EOF
     if command -v systemctl >/dev/null 2>&1; then
@@ -169,6 +179,32 @@ EOF
     else
         warn "配置已写入 $f；这台机器没有 systemd，重启 dockerd 后生效"
     fi
+}
+
+# 基础镜像：docker.io 直连慢、daemon 里的加速源又不一定生效，
+# 这里显式从镜像站拉，拉到了打成 BASE_IMAGE 这个 tag，docker build 就不会再去外网。
+ensure_base_image() {
+    if docker image inspect "$BASE_IMAGE" >/dev/null 2>&1; then
+        log "基础镜像已在本地：$BASE_IMAGE"
+        return 0
+    fi
+    log "拉取基础镜像 $BASE_IMAGE"
+    local m ref start
+    for m in $BASE_MIRRORS; do
+        ref="$m/library/${BASE_IMAGE#library/}"
+        printf '  试 %s … ' "$ref"
+        start=$(date +%s)
+        if timeout "${BASE_PULL_TIMEOUT:-120}" docker pull "$ref" >/dev/null 2>&1; then
+            docker tag "$ref" "$BASE_IMAGE"
+            printf '成功，%s 秒\n' "$(( $(date +%s) - start ))"
+            return 0
+        fi
+        printf '失败（%s 秒）\n' "$(( $(date +%s) - start ))"
+    done
+    warn "镜像站都没成功，直连 docker.io 试试（会很慢）"
+    docker pull "$BASE_IMAGE" \
+        || die "拉不到 $BASE_IMAGE。可以用 BASE_MIRRORS=\"<镜像站>\" 指定别的，或者先 scp 一个镜像 tar 过来：docker load -i xxx.tar"
+    log "基础镜像就绪"
 }
 
 install_jdk() {
@@ -454,8 +490,10 @@ cmd_build() {
     [ -n "$jar" ] || die "没有 *-fat.jar，看上面的输出"
     echo "  产物: $jar（$(du -h "$jar" | cut -f1)）"
 
+    ensure_base_image
+
     log "构建镜像 $APP_IMAGE"
-    docker build -t "$APP_IMAGE" .
+    docker build --build-arg BASE_IMAGE="$BASE_IMAGE" -t "$APP_IMAGE" .
     docker image inspect "$APP_IMAGE" >/dev/null
     echo "  镜像就绪: $(docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep "^$APP_IMAGE " || true)"
     echo "  [下一步] bash $0 db   然后   bash $0 up（up 会自动导入上传图片）"
@@ -613,10 +651,11 @@ cmd_help() {
 
   deps     装 Docker + compose 插件 + 镜像加速 + JDK 21 + git（需要 root）
            deps --no-jdk：不装 JDK（用预编译 jar 时不需要）
-  fetch    下载 Windows 上编好的 jar（GitHub Release），不现场编译
+  fetch    下载 Windows 上编好的 jar（默认 Gitee 分片），不现场编译
            已有完整包时跳过；重下：fetch --force
   build    用 jar 打 docker 镜像（默认走预编译包）
            build --from-source：在服务器上 ./gradlew bootJar
+  base     只拉基础镜像（直连 docker.io 很慢，会挨个试镜像站）
   db       启动数据库、导入 alumni-dump.sql、打印行数
            已建过库时跳过；要换成最新导出：db --force（先删库）
   files    把 work-files.tar.gz 解进容器 /app/work/files 并改属主
@@ -637,6 +676,7 @@ case "${1:-help}" in
     deps)   cmd_deps "${2:-}" ;;
     fetch)  cmd_fetch "${2:-}" ;;
     build)  cmd_build "${2:-}" ;;
+    base)   ensure_base_image ;;
     db)     cmd_db "${2:-}" ;;
     files)  cmd_files "${2:-}" ;;
     up)     cmd_up "${2:-}" ;;

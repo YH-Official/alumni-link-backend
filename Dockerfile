@@ -19,8 +19,11 @@
 # ─────────────────────────────────────────────────────────────
 
 # 基础镜像与 build.gradle.kts 里 lolosia.docker 的配置保持一致。
-# 国内拉不动 Docker Hub 时，daemon 已配好的加速源会接管（见 /etc/docker/daemon.json）。
-FROM eclipse-temurin:21-jre AS runtime
+# 国内直连 Docker Hub 很慢，可以换镜像站：
+#   docker build --build-arg BASE_IMAGE=docker.m.daocloud.io/library/eclipse-temurin:21-jre .
+# build-from-source.sh 会自动从镜像站拉好再打 tag，这里保持默认即可。
+ARG BASE_IMAGE=eclipse-temurin:21-jre
+FROM ${BASE_IMAGE} AS runtime
 
 LABEL org.opencontainers.image.title="alumni-link" \
       org.opencontainers.image.description="校友录后端（Spring Boot + Ebean + MariaDB）" \
