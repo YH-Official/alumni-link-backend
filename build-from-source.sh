@@ -597,6 +597,43 @@ files_hint() {
     fi
 }
 
+# 判断是不是公网 IPv4（内网段/回环/链路本地/CGNAT 都不算）
+is_public_ipv4() {
+    echo "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+    case "$1" in
+        10.*|127.*|0.*|169.254.*) return 1 ;;
+        192.168.*) return 1 ;;
+        172.1[6-9].*|172.2[0-9].*|172.3[01].*) return 1 ;;
+        100.6[4-9].*|100.[7-9][0-9].*|100.1[0-2][0-9].*) return 1 ;;
+    esac
+    return 0
+}
+
+# 查公网出口 IP。
+# 云主机的弹性 IP 大多不在网卡上（NAT 出去的），所以只看路由表拿不到，
+# 得问一下"外面看到的我是谁"。查不到就返回失败，调用方退回内网 IP。
+detect_public_ip() {
+    [ -n "${PUBLIC_IP:-}" ] && { printf '%s' "$PUBLIC_IP"; return 0; }
+    [ "${NO_PUBLIC_IP:-0}" = "1" ] && return 1
+    command -v curl >/dev/null 2>&1 || return 1
+
+    local u ip
+    # 国内能通的排前面，每个最多等 2 秒，查不到就换下一个
+    for u in "https://myip.ipip.net" \
+             "https://ip.3322.net" \
+             "https://ddns.oray.com/checkip" \
+             "https://api.ipify.org" \
+             "https://ipinfo.io/ip"; do
+        ip=$(curl -fsS -4 --connect-timeout 2 --max-time 2 "$u" 2>/dev/null \
+             | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -1 || true)
+        if [ -n "$ip" ] && is_public_ipv4 "$ip"; then
+            printf '%s' "$ip"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # 取本机对外可用的局域网 IP：只查路由表，不联网
 detect_ip() {
     local ip=""
@@ -611,14 +648,28 @@ detect_ip() {
     printf '%s' "$ip"
 }
 
-# 最后一步：把后端地址打出来，形如 http://192.168.1.100:7031/api/
+# 最后一步：把后端地址打出来，形如 http://1.2.3.4:7031/api/
 print_backend_url() {
-    local ip
-    ip=$(detect_ip)
+    local lan pub
+    lan=$(detect_ip)
+    pub=$(detect_public_ip 2>/dev/null || true)
+
     printf '\n────────────────────────────────────────────\n'
-    printf ' 后端地址: http://%s:%s/api/\n' "$ip" "$APP_PORT"
+    if [ -n "$pub" ]; then
+        printf ' 后端地址: http://%s:%s/api/\n' "$pub" "$APP_PORT"
+        if [ "$pub" != "$lan" ]; then
+            printf ' 内网地址: http://%s:%s/api/\n' "$lan" "$APP_PORT"
+        fi
+    else
+        printf ' 后端地址: http://%s:%s/api/\n' "$lan" "$APP_PORT"
+        printf ' （没有用公网 IP；有公网 IP 的话用 PUBLIC_IP=<地址> 指定）\n'
+    fi
     printf ' 本机访问: http://127.0.0.1:%s/api/\n' "$APP_PORT"
-    printf ' 局域网内其它设备用第一条；访问不通检查防火墙 %s/tcp\n' "$APP_PORT"
+    if [ -n "$pub" ]; then
+        printf ' 外网访问不通先看安全组/防火墙有没有放行 %s/tcp\n' "$APP_PORT"
+    else
+        printf ' 局域网内其它设备用第一条；访问不通检查防火墙 %s/tcp\n' "$APP_PORT"
+    fi
     printf '────────────────────────────────────────────\n'
 }
 
@@ -674,7 +725,8 @@ cmd_help() {
   all      deps + build + db + up + verify
   mirror   测各个 Docker apt 源的速度，挑最快的（装依赖前跑一下很有用）
 
-  up / verify 结束会打印后端地址，形如 http://192.168.1.100:7031/api/
+  up / verify 结束会打印后端地址，形如 http://1.2.3.4:7031/api/
+            （优先查公网出口 IP；查不到用内网 IP，可 PUBLIC_IP=<地址> 指定）
   Docker 源默认用中科大；换源：sudo DOCKER_APT_MIRROR=<地址> bash build-from-source.sh deps
 
 离线环境请改用 debian-deploy.sh（镜像 tar.gz 那条路）。
