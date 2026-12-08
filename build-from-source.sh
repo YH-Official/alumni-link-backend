@@ -43,6 +43,7 @@ JAR_MIN_MB="${JAR_MIN_MB:-100}"     # 小于这个数当成没下全
 BASE_IMAGE="${BASE_IMAGE:-eclipse-temurin:21-jre}"
 BASE_MIRRORS="${BASE_MIRRORS:-docker.m.daocloud.io docker.1ms.run}"
 BASE_PULL_TIMEOUT="${BASE_PULL_TIMEOUT:-120}"   # 每个镜像站最多等这么久，卡住就换下一个
+DB_IMAGE="${DB_IMAGE:-mariadb:11.4}"
 # 终端里显示进度条，被重定向到日志文件时安静点
 if [ -t 1 ]; then CURL_PROGRESS="--progress-bar"; else CURL_PROGRESS="--no-progress-meter"; fi
 APP_UID=10001            # 镜像里 app 用户的 uid，见 Dockerfile
@@ -182,30 +183,37 @@ EOF
 }
 
 # 基础镜像：docker.io 直连慢、daemon 里的加速源又不一定生效，
-# 这里显式从镜像站拉，拉到了打成 BASE_IMAGE 这个 tag，docker build 就不会再去外网。
-ensure_base_image() {
-    if docker image inspect "$BASE_IMAGE" >/dev/null 2>&1; then
-        log "基础镜像已在本地：$BASE_IMAGE"
+# 这里显式从镜像站拉，拉到了打成原名这个 tag，docker build / compose 就不会再去外网。
+ensure_image() {                    # ensure_image <镜像名>
+    local img="$1" m ref start
+    if docker image inspect "$img" >/dev/null 2>&1; then
+        log "镜像已在本地：$img"
         return 0
     fi
-    log "拉取基础镜像 $BASE_IMAGE"
-    local m ref start
+    log "拉取镜像 $img"
     for m in $BASE_MIRRORS; do
-        ref="$m/library/${BASE_IMAGE#library/}"
+        # 带斜杠的（已指定仓库）不套镜像站前缀
+        case "$img" in
+            */*) ref="$img" ;;
+            *)   ref="$m/library/$img" ;;
+        esac
         printf '  试 %s … ' "$ref"
         start=$(date +%s)
         if timeout "${BASE_PULL_TIMEOUT:-120}" docker pull "$ref" >/dev/null 2>&1; then
-            docker tag "$ref" "$BASE_IMAGE"
+            [ "$ref" != "$img" ] && docker tag "$ref" "$img"
             printf '成功，%s 秒\n' "$(( $(date +%s) - start ))"
             return 0
         fi
         printf '失败（%s 秒）\n' "$(( $(date +%s) - start ))"
+        [ "$ref" = "$img" ] && break
     done
     warn "镜像站都没成功，直连 docker.io 试试（会很慢）"
-    docker pull "$BASE_IMAGE" \
-        || die "拉不到 $BASE_IMAGE。可以用 BASE_MIRRORS=\"<镜像站>\" 指定别的，或者先 scp 一个镜像 tar 过来：docker load -i xxx.tar"
-    log "基础镜像就绪"
+    docker pull "$img" \
+        || die "拉不到 $img。可以用 BASE_MIRRORS=\"<镜像站>\" 指定别的，或者先 scp 一个镜像 tar 过来：docker load -i xxx.tar"
+    log "镜像就绪：$img"
 }
+
+ensure_base_image() { ensure_image "$BASE_IMAGE"; }
 
 install_jdk() {
     if has_jdk21; then
@@ -506,6 +514,7 @@ cmd_db() {
         || die "镜像 $APP_IMAGE 不存在，先跑：bash $0 build"
 
     log "启动数据库"
+    ensure_image "$DB_IMAGE"
     compose up -d db
     wait_health db
 
