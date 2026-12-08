@@ -55,6 +55,12 @@ check_os() {
         *debian*) ;;
         *) die "这个脚本只针对 Debian，当前是 ${PRETTY_NAME:-未知}" ;;
     esac
+    # 后面拼 Docker 的 apt 源要用到，个别精简系统里 os-release 没有这一项
+    if [ -z "${VERSION_CODENAME:-}" ]; then
+        VERSION_CODENAME=$(awk -F= '/^DEBIAN_CODENAME=/{print $2; exit}' /etc/os-release 2>/dev/null || true)
+        VERSION_CODENAME="${VERSION_CODENAME:-$(lsb_release -sc 2>/dev/null || true)}"
+        [ -n "${VERSION_CODENAME:-}" ] || die "取不到发行版代号（VERSION_CODENAME），无法配置 Docker apt 源"
+    fi
     echo "  系统: ${PRETTY_NAME}"
     echo "  架构: $(uname -m)"
     echo "  内存: $(free -h | awk '/^Mem:/{print $2}')，磁盘 $(df -h . | awk 'NR==2{print $4}') 可用"
@@ -76,19 +82,25 @@ install_docker() {
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg
 
-    install -m 0755 -d /etc/apt/keyrings
+    install -m 0755 -d /etc/apt/keyrings /etc/apt/sources.list.d
     curl -fsSL --max-time 30 "$DOCKER_MIRROR/linux/debian/gpg" \
         | gpg --dearmor -o /etc/apt/keyrings/docker.gpg \
         || die "下载 Docker GPG 公钥失败，检查网络或换 DOCKER_APT_MIRROR=https://download.docker.com"
     chmod a+r /etc/apt/keyrings/docker.gpg
 
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] $DOCKER_MIRROR/linux/debian ${VERSION_CODENAME} stable" \
-        > /etc/apt/sources.list.d/docker.list
+    cat > /etc/apt/sources.list.d/docker.list <<EOF
+deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] $DOCKER_MIRROR/linux/debian ${VERSION_CODENAME} stable
+EOF
 
-    apt-get update
+    apt-get update || die "apt-get update 失败：检查 $DOCKER_MIRROR 能否访问，或用 DOCKER_APT_MIRROR 换源"
     DEBIAN_FRONTEND=noninteractive apt-get install -y \
         docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-    systemctl enable --now docker
+
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl enable --now docker || warn "systemctl 没能启动 docker，手动看：systemctl status docker"
+    else
+        warn "这台机器没有 systemd，docker 不会开机自启。手动起：dockerd >/var/log/dockerd.log 2>&1 &"
+    fi
     docker --version
     docker compose version
 }
@@ -111,7 +123,11 @@ configure_registry_mirror() {
   "registry-mirrors": ["https://docker.1ms.run", "https://docker.m.daocloud.io"]
 }
 EOF
-    systemctl restart docker
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl restart docker || warn "重启 docker 失败，配置已写入 $f，手动重启后生效"
+    else
+        warn "配置已写入 $f；这台机器没有 systemd，重启 dockerd 后生效"
+    fi
 }
 
 install_jdk() {
@@ -142,6 +158,7 @@ install_jdk() {
         rm -f "$name"
         rm -rf /opt/jdk21
         mv jdk-21* /opt/jdk21
+        mkdir -p /etc/profile.d
         cat > /etc/profile.d/jdk21.sh <<'EOF'
 export JAVA_HOME=/opt/jdk21
 export PATH=$JAVA_HOME/bin:$PATH
