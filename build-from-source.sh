@@ -653,7 +653,10 @@ ensure_files() {
     log "导入上传文件 $FILES_TGZ（$(du -h "$FILES_TGZ" | cut -f1)）"
     docker cp "$FILES_TGZ" "$cid:/tmp/work-files.tar.gz"
     compose exec -T -u root app sh -c \
-        "tar -xzf /tmp/work-files.tar.gz -C /app/work && chown -R ${APP_UID}:${APP_UID} /app/work/files && rm -f /tmp/work-files.tar.gz"
+        "tar -xzf /tmp/work-files.tar.gz -C /app/work || exit 1
+         chown -R ${APP_UID}:${APP_UID} /app/work/files
+         chown -R ${APP_UID}:${APP_UID} /app/work/image 2>/dev/null || true
+         rm -f /tmp/work-files.tar.gz"
 
     # 导完对数：包里有几个，容器里就该有几个，对不上说明解包/权限有问题
     local want got
